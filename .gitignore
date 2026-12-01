@@ -7,6 +7,8 @@ tracker.csv.tmp
 jobs/
 submissions.log
 memory/
+CLAUDE.md
+HANDOFF.md
 
 # Python
 __pycache__/
