@@ -177,13 +177,13 @@ def make_filter(filters: dict):
     exc = _phrase_re(filters.get("title_exclude", []))
     india = _phrase_re(filters.get("india_locations", []))
     remote_ok = _phrase_re(filters.get("remote_ok", []))
-    remote_word = re.compile(r"\b(remote|hybrid|n/?a|on-?site)\b|[^a-z]+", re.I)
+    remote_word = re.compile(r"\b(remote|home[ -]based|hybrid|n/?a|on-?site)\b|[^a-z]+", re.I)
 
     def location_ok(job: dict) -> bool:
         blob = job["location_blob"]
         if india and india.search(blob):
             return True
-        if not (job["remote"] or re.search(r"\bremote\b", blob, re.I)):
+        if not (job["remote"] or re.search(r"\b(remote|home[ -]based)\b", blob, re.I)):
             return False
         if remote_ok and remote_ok.search(blob):
             return True

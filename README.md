@@ -20,7 +20,7 @@ Requires Python 3.10+ with PyYAML, Claude Code, and [tectonic](https://tectonic-
 ```bash
 cp facts.example.yaml facts.yaml   # fill in from your resume; it stays local (gitignored)
 mkdir -p resume                    # put your resume .tex here (gitignored)
-# edit targets.yaml to choose companies and filters
+cp targets.example.yaml targets.yaml   # then edit it to choose companies and filters
 ```
 
 ## Usage
@@ -41,7 +41,7 @@ python3 scripts/tracker.py summary
 - `.claude/skills/job-search/SKILL.md`: skill modes, hard rules, triage rubric
 - `scripts/fetch_jobs.py`: ATS fetcher, filters and dedupe
 - `scripts/tracker.py`: safe reads and updates of `tracker.csv`
-- `targets.yaml`: companies and filters
+- `targets.example.yaml`: template for `targets.yaml` (companies and filters; your copy is gitignored)
 - `facts.example.yaml`: template for your private `facts.yaml`
 
 Personal files (`facts.yaml`, `resume/`, `tracker.csv`, `jobs/`) are gitignored.
