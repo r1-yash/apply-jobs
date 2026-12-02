@@ -1,10 +1,14 @@
 # Where /job-search looks for jobs and what it keeps.
-# Only public ATS career boards (Greenhouse, Lever, Ashby). No LinkedIn.
+# Only public ATS career boards. No LinkedIn.
 #
 # To add a company, find its board URL:
 #   job-boards.greenhouse.io/<slug>   -> ats: greenhouse
 #   jobs.lever.co/<slug>              -> ats: lever
 #   jobs.ashbyhq.com/<slug>           -> ats: ashby
+#   jobs.smartrecruiters.com/<slug>   -> ats: smartrecruiters   (India postings only)
+#   apply.workable.com/<slug>         -> ats: workable
+#   <tenant>.<wdN>.myworkdayjobs.com/<site> -> ats: workday, slug: "<tenant>|<wdN>|<site>"
+#                                        (India facet, entry-level search terms; applying needs an account)
 
 companies:
   # Example entries. Copy this file to targets.yaml and list your own companies.

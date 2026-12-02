@@ -77,6 +77,10 @@ answers:
 # Stage 3 settings. Keep auto_submit false until you explicitly want it.
 apply_policy:
   auto_submit: false
-  daily_submit_cap: 5
+  daily_submit_cap: 5               # null = no cap
+  claude_writes_free_text: false    # true = Claude writes opinion/free-text answers from your facts only
   only_verdict: apply
   submission_log: submissions.log
+  hold:                             # never auto-submitted
+    companies: []
+    job_ids: []

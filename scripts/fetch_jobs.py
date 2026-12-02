@@ -19,6 +19,8 @@ import html
 import json
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -79,10 +81,19 @@ def html_to_text(raw: str) -> str:
 
 
 # ---------------------------------------------------------------- fetching
+def _open_json(req):
+    for attempt in range(5):  # Workday/SmartRecruiters rate-limit bursts with HTTP 429
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == 4:
+                raise
+            time.sleep(2 * (attempt + 1))
+
+
 def get_json(url: str):
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)
+    return _open_json(urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}))
 
 
 def fetch_greenhouse(slug: str) -> list[dict]:
@@ -160,7 +171,136 @@ def fetch_ashby(slug: str) -> list[dict]:
     return jobs
 
 
-FETCHERS = {"greenhouse": fetch_greenhouse, "lever": fetch_lever, "ashby": fetch_ashby}
+def post_json(url: str, body: dict):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers={
+        "User-Agent": USER_AGENT, "Accept": "application/json", "Content-Type": "application/json"})
+    return _open_json(req)
+
+
+def fetch_smartrecruiters(slug: str) -> list[dict]:
+    """slug = SmartRecruiters company id (jobs.smartrecruiters.com/<slug>). India postings only."""
+    base = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
+    jobs, offset = [], 0
+    while True:
+        data = get_json(f"{base}?limit=100&offset={offset}&country=in")
+        for j in data.get("content", []):
+            loc = j.get("location") or {}
+            loc_txt = ", ".join(x for x in (loc.get("city"), loc.get("region"), loc.get("country", "").upper()) if x)
+            jobs.append({
+                "id": str(j["id"]),
+                "title": j.get("name", ""),
+                "location": loc_txt,
+                "location_blob": f"{loc_txt} {loc.get('fullLocation', '')} {'india' if loc.get('country') == 'in' else ''}",
+                "remote": bool(loc.get("remote")),
+                "url": f"https://jobs.smartrecruiters.com/{slug}/{j['id']}",
+                "apply_url": f"https://jobs.smartrecruiters.com/{slug}/{j['id']}",
+                "posted": j.get("releasedDate", ""),
+                "department": (j.get("department") or {}).get("label", ""),
+                "commitment": (j.get("typeOfEmployment") or {}).get("label", ""),
+                "_detail": f"{base}/{j['id']}",
+            })
+        offset += 100
+        if offset >= data.get("totalFound", 0):
+            break
+    return jobs
+
+
+def detail_smartrecruiters(job: dict) -> str:
+    d = get_json(job["_detail"])
+    secs = (d.get("jobAd") or {}).get("sections") or {}
+    out = []
+    for k in ("companyDescription", "jobDescription", "qualifications", "additionalInformation"):
+        s = secs.get(k) or {}
+        if s.get("text"):
+            out.append(f"## {s.get('title') or k}\n" + html_to_text(s["text"]))
+    return "\n\n".join(out)
+
+
+def fetch_workable(slug: str) -> list[dict]:
+    """slug = apply.workable.com/<slug>."""
+    data = get_json(f"https://apply.workable.com/api/v1/widget/accounts/{slug}?details=true")
+    jobs = []
+    for j in data.get("jobs", []):
+        locs = j.get("locations") or [{"city": j.get("city"), "region": j.get("state"), "country": j.get("country")}]
+        loc_txt = "; ".join(", ".join(x for x in (l.get("city"), l.get("region"), l.get("country")) if x) for l in locs)
+        jobs.append({
+            "id": j.get("shortcode", ""),
+            "title": j.get("title", ""),
+            "location": loc_txt,
+            "location_blob": loc_txt,
+            "remote": bool(j.get("telecommuting")),
+            "url": j.get("url") or f"https://apply.workable.com/{slug}/j/{j.get('shortcode')}/",
+            "apply_url": j.get("application_url") or f"https://apply.workable.com/{slug}/j/{j.get('shortcode')}/apply/",
+            "posted": j.get("published_on", ""),
+            "department": j.get("department", ""),
+            "commitment": j.get("employment_type", ""),
+            "description": html_to_text(j.get("description", "")),
+        })
+    return jobs
+
+
+# Big Workday tenants list thousands of India jobs, mostly experienced hires; only search entry-level terms.
+WORKDAY_TERMS = ["intern", "graduate", "trainee", "fresher", "entry level", "associate", "campus", "new grad"]
+
+
+def fetch_workday(slug: str) -> list[dict]:
+    """slug = '<tenant>|<wdN>|<site>' from <tenant>.<wdN>.myworkdayjobs.com/<site>. India only (country facet).
+    Applying on Workday needs an account: Claude prepares these, the user creates the login."""
+    tenant, wd, site = slug.split("|")
+    host = f"https://{tenant}.{wd}.myworkdayjobs.com"
+    api = f"{host}/wday/cxs/{tenant}/{site}"
+    first = post_json(f"{api}/jobs", {"limit": 20, "offset": 0, "searchText": "", "appliedFacets": {}})
+    facets = {}
+    def walk(fs):
+        for f in fs or []:
+            vals = f.get("values") or []
+            for v in vals:
+                if "facetParameter" in v:  # nested group
+                    walk([v])
+                elif (v.get("descriptor") or "").strip().lower() == "india":
+                    facets.setdefault(f.get("facetParameter"), []).append(v["id"])
+    walk(first.get("facets"))
+    if not facets:
+        return []
+    jobs, seen = [], set()
+    for term in WORKDAY_TERMS:
+      offset = 0
+      while True:
+        page = post_json(f"{api}/jobs", {"limit": 20, "offset": offset, "searchText": term, "appliedFacets": facets})
+        posts = page.get("jobPostings") or []
+        for j in posts:
+            path = j.get("externalPath", "")
+            if path in seen:
+                continue
+            seen.add(path)
+            loc = j.get("locationsText", "")
+            jobs.append({
+                "id": path.rsplit("_", 1)[-1] if "_" in path else path.rsplit("/", 1)[-1],
+                "title": j.get("title", ""),
+                "location": loc,
+                "location_blob": f"{loc} India",
+                "remote": "remote" in (j.get("remoteType") or loc).lower(),
+                "url": f"{host}/{site}{path}",
+                "apply_url": f"{host}/{site}{path}/apply",
+                "posted": j.get("postedOn", ""),
+                "department": "",
+                "_detail": f"{api}{path}",
+            })
+        offset += 20
+        if not posts or offset >= (page.get("total") or 0) or offset >= 100:
+            break
+    return jobs
+
+
+def detail_workday(job: dict) -> str:
+    d = get_json(job["_detail"]).get("jobPostingInfo") or {}
+    return html_to_text(d.get("jobDescription", ""))
+
+
+FETCHERS = {"greenhouse": fetch_greenhouse, "lever": fetch_lever, "ashby": fetch_ashby,
+            "smartrecruiters": fetch_smartrecruiters, "workable": fetch_workable, "workday": fetch_workday}
+# Boards whose list API has no description: fetched per job, only for jobs that pass the filters.
+DETAILS = {"smartrecruiters": detail_smartrecruiters, "workday": detail_workday}
 
 
 # ---------------------------------------------------------------- filtering
@@ -225,7 +365,7 @@ def safe_id(s: str) -> str:
 def write_job(job_id: str, company: dict, job: dict) -> None:
     d = JOBS_DIR / job_id
     d.mkdir(parents=True, exist_ok=True)
-    meta = {k: v for k, v in job.items() if k not in {"description", "location_blob"}}
+    meta = {k: v for k, v in job.items() if k not in {"description", "location_blob", "_detail"}}
     meta.update({"job_id": job_id, "company": company["name"], "ats": company["ats"],
                  "slug": company["slug"], "fetched": date.today().isoformat()})
     (d / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False))
@@ -292,6 +432,12 @@ def main() -> int:
             if args.dry_run:
                 print(f"[dry-run] {job_id}  |  {j['title']}  |  {j['location']}")
                 continue
+            if "description" not in j:
+                try:
+                    j["description"] = DETAILS[c["ats"]](j)
+                except Exception as e:
+                    j["description"] = f"(description fetch failed: {e}; open the URL)"
+            j.pop("_detail", None)
             write_job(job_id, c, j)
             seen.add(job_id)
             new_rows.append({
